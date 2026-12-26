@@ -1,167 +1,578 @@
-
 <!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>비급여 진료비 간편 조회</title>
+  <title>용인세브란스 비급여 금액 비교</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    #map { height: 460px; z-index: 1; }
+    .price-pin {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      background: #ffffff;
+      border: 2px solid #64748b;
+      border-radius: 10px;
+      padding: 4px 8px;
+      box-shadow: 0 3px 8px rgba(0, 0, 0, 0.18);
+      white-space: nowrap;
+      transform: translate(-50%, -100%);
+      cursor: pointer;
+    }
+    .price-pin.base { background: #1e3a8a; border-color: #1e3a8a; color: #ffffff; }
+    .price-pin.higher { border-color: #e11d48; }
+    .price-pin.lower { border-color: #2563eb; }
+    .price-pin.nodata { background: #f8fafc; border-color: #cbd5e1; color: #94a3b8; }
+    .price-pin .h-name { font-size: 11px; font-weight: 700; line-height: 1.2; }
+    .price-pin .h-price { font-size: 12px; font-weight: 800; line-height: 1.2; margin-top: 1px; }
+    .price-pin .h-diff { font-size: 10px; font-weight: 600; line-height: 1.1; }
+  </style>
 </head>
-<body class="bg-slate-50 text-slate-800 p-6">
-  <div class="max-w-5xl mx-auto space-y-6">
-    <header>
-      <h1 class="text-2xl font-bold text-slate-900">비급여 진료비 간편 조회</h1>
-      <p class="text-sm text-slate-500 mt-1">병원명을 검색한 뒤 선택하면 전체 비급여 항목을 조회하고 엑셀로 내려받을 수 있습니다.</p>
+<body class="bg-slate-50 text-slate-800">
+
+  <!-- 1. 관리자 로그인 화면 -->
+  <div id="loginScreen" class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm p-8 rounded-2xl shadow-md border border-slate-200 space-y-6">
+      <div class="text-center space-y-1">
+        <div class="inline-block px-3 py-1 bg-blue-50 text-blue-700 text-xs font-semibold rounded-full">보험심사팀 전용</div>
+        <h1 class="text-xl font-bold text-slate-900">비급여 진료비 비교 시스템</h1>
+        <p class="text-xs text-slate-500">용인세브란스병원 기준 주변 병원 금액 조회</p>
+      </div>
+      <form id="loginForm" class="space-y-4">
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">관리자 아이디</label>
+          <input id="loginId" type="text" required autocomplete="username" placeholder="아이디 입력"
+            class="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">비밀번호</label>
+          <input id="loginPw" type="password" required autocomplete="current-password" placeholder="비밀번호 입력"
+            class="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+        <p id="loginError" class="hidden text-xs text-rose-600 font-medium"></p>
+        <button type="submit"
+          class="w-full bg-blue-600 text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-blue-700 transition">
+          로그인
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 2. 메인 비교 화면 (로그인 후 표시) -->
+  <div id="appScreen" class="hidden max-w-7xl mx-auto p-4 md:p-6 space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-3 bg-white px-5 py-4 rounded-xl shadow-sm border border-slate-200">
+      <div>
+        <h1 class="text-xl font-bold text-slate-900">용인세브란스 기준 비급여 금액 비교</h1>
+        <p id="loadStatus" class="text-xs text-slate-500 mt-0.5">기본 6개 병원 데이터 준비 중...</p>
+      </div>
+      <button id="logoutBtn" class="text-xs text-slate-500 hover:text-slate-800 border border-slate-300 px-3 py-1.5 rounded-lg">
+        로그아웃
+      </button>
     </header>
 
-    <!-- 1. 병원 검색 영역 -->
-    <section class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
-      <div class="flex gap-2">
-        <input id="hospInput" type="text" placeholder="병원명 입력 (예: 용인세브란스, 서울아산)"
-          class="flex-1 border border-slate-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+    <!-- 항목/코드 검색 영역 -->
+    <section class="bg-white p-5 rounded-xl shadow-sm border border-slate-200 space-y-3">
+      <div class="flex flex-wrap gap-2">
+        <input id="searchInput" type="text" placeholder="비급여 코드 또는 항목명 입력 (예: CZ391, 도수치료, MRI, 초음파)"
+          class="flex-1 min-w-[240px] border border-slate-300 rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
         <button id="searchBtn"
-          class="bg-blue-600 text-white px-5 py-2 rounded-lg font-medium hover:bg-blue-700">
-          병원 검색
+          class="bg-blue-600 text-white px-6 py-2.5 rounded-lg text-sm font-semibold hover:bg-blue-700">
+          항목 검색
         </button>
       </div>
-      <div id="hospList" class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto"></div>
+
+      <!-- 검색 결과 매칭 코드 선택 바 -->
+      <div id="codeListWrap" class="hidden space-y-1.5 pt-2 border-t border-slate-100">
+        <p id="codeListTitle" class="text-xs font-medium text-slate-500"></p>
+        <div id="codeChips" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto"></div>
+      </div>
     </section>
 
-    <!-- 2. 비급여 결과 영역 -->
-    <section id="resultSection" class="hidden bg-white p-5 rounded-xl shadow-sm border border-slate-200 space-y-4">
+    <!-- 비교표 (행 = 병원) -->
+    <section class="bg-white p-5 rounded-xl shadow-sm border border-slate-200 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 id="selectedHospTitle" class="text-lg font-bold text-slate-900"></h2>
-          <p id="resultCount" class="text-sm text-slate-500"></p>
+          <span id="selectedCodeBadge" class="hidden inline-block font-mono text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded mr-1.5"></span>
+          <h2 id="selectedItemTitle" class="inline text-base font-bold text-slate-900">항목 코드나 항목명을 검색해 주세요</h2>
         </div>
-        <div class="flex gap-2">
-          <input id="filterInput" type="text" placeholder="항목명/코드 실시간 필터 (예: MRI, 도수)"
-            class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm w-64" />
+        <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1 text-xs">
+            <span class="text-slate-500 mr-1">비교 범위:</span>
+            <button data-r="0" class="r-btn px-2.5 py-1 rounded border bg-blue-600 text-white">기본 6곳</button>
+            <button data-r="10000" class="r-btn px-2.5 py-1 rounded border bg-white hover:bg-blue-50">10km</button>
+            <button data-r="15000" class="r-btn px-2.5 py-1 rounded border bg-white hover:bg-blue-50">15km</button>
+            <button data-r="20000" class="r-btn px-2.5 py-1 rounded border bg-white hover:bg-blue-50">20km</button>
+            <button data-r="30000" class="r-btn px-2.5 py-1 rounded border bg-white hover:bg-blue-50">30km</button>
+          </div>
           <button id="excelBtn"
-            class="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700">
-            엑셀 다운로드 (.xlsx)
+            class="bg-emerald-600 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold hover:bg-emerald-700">
+            엑셀 다운로드
           </button>
         </div>
       </div>
 
-      <div class="overflow-x-auto max-h-[550px] border border-slate-200 rounded-lg">
-        <table class="w-full text-sm text-left">
-          <thead class="bg-slate-100 text-slate-700 sticky top-0">
+      <div class="overflow-x-auto border border-slate-200 rounded-lg">
+        <table class="w-full text-sm text-left border-collapse">
+          <thead class="bg-slate-100 text-slate-700 text-xs">
             <tr>
-              <th class="px-4 py-2.5">비급여 코드</th>
-              <th class="px-4 py-2.5">표준 항목명</th>
-              <th class="px-4 py-2.5">병원 자체 항목명</th>
-              <th class="px-4 py-2.5 text-right">금액 (원)</th>
-              <th class="px-4 py-2.5 text-center">적용일</th>
+              <th class="px-4 py-3">병원명</th>
+              <th class="px-4 py-3">구분</th>
+              <th class="px-4 py-3">병원 자체 항목명</th>
+              <th class="px-4 py-3 text-right">비급여 금액 (원)</th>
+              <th class="px-4 py-3 text-right">용인세브란스 대비</th>
             </tr>
           </thead>
-          <tbody id="itemTableBody" class="divide-y divide-slate-200"></tbody>
+          <tbody id="compareTableBody" class="divide-y divide-slate-200 text-sm">
+            <tr>
+              <td colspan="5" class="px-4 py-10 text-center text-slate-400 text-xs">
+                상단 검색창에 비급여 코드 또는 항목명을 입력하면 용인세브란스 및 주변 병원 금액이 표시됩니다.
+              </td>
+            </tr>
+          </tbody>
         </table>
       </div>
+    </section>
+
+    <!-- 주변 병원 금액 지도 -->
+    <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+      <div class="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-bold text-slate-900">주변 병원 금액 비교 지도</h2>
+        <div class="flex items-center gap-3 text-xs text-slate-600">
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-blue-900 inline-block"></span>용인세브란스(기준)</span>
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block"></span>더 비쌈(+)</span>
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></span>더 저렴(-)</span>
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-300 inline-block"></span>미시행</span>
+        </div>
+      </div>
+      <div id="map"></div>
     </section>
   </div>
 
   <script>
-    let allItems = [];
-    let filteredItems = [];
-    let currentHospName = '';
+    const YONGIN_CENTER = [37.2710, 127.1487];
+    const PRESET_ORDER = ['용인세브란스', '아주대', '분당서울대', '성빈센트', '동탄성심', '분당차'];
 
-    const hospInput = document.getElementById('hospInput');
-    const searchBtn = document.getElementById('searchBtn');
-    const hospList = document.getElementById('hospList');
-    const resultSection = document.getElementById('resultSection');
-    const selectedHospTitle = document.getElementById('selectedHospTitle');
-    const resultCount = document.getElementById('resultCount');
-    const filterInput = document.getElementById('filterInput');
-    const itemTableBody = document.getElementById('itemTableBody');
-    const excelBtn = document.getElementById('excelBtn');
+    let map, radiusCircle;
+    let mapMarkers = [];
+    let currentRadius = 0; // 0 = 기본 6곳만
+    let presetHospitals = [];
+    let activeHospitals = [];
+    let nonPaymentCache = new Map(); // ykiho -> items[]
+    let matchedCodes = [];
+    let selectedCodeObj = null;
+    let lastExcelRows = [];
 
-    // 병원 검색
-    async function searchHospitals() {
-      const name = hospInput.value.trim();
-      if (!name) return;
-      hospList.innerHTML = '<p class="text-sm text-slate-500">검색 중...</p>';
+    // ---------------- 1. 로그인 처리 ----------------
+    const loginScreen = document.getElementById('loginScreen');
+    const appScreen = document.getElementById('appScreen');
+    const loginError = document.getElementById('loginError');
 
-      const res = await fetch(`/api/hospitals?name=${encodeURIComponent(name)}`);
+    async function checkAuth() {
+      if (sessionStorage.getItem('nonpay_auth') === 'ok') {
+        showApp();
+      }
+    }
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      loginError.classList.add('hidden');
+      const id = document.getElementById('loginId').value.trim();
+      const password = document.getElementById('loginPw').value;
+
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, password }),
+      });
       const data = await res.json();
 
-      if (!data.hospitals?.length) {
-        hospList.innerHTML = '<p class="text-sm text-slate-500">검색 결과가 없습니다.</p>';
+      if (res.ok && data.ok) {
+        sessionStorage.setItem('nonpay_auth', 'ok');
+        showApp();
+      } else {
+        loginError.textContent = data.error || '로그인에 실패했습니다.';
+        loginError.classList.remove('hidden');
+      }
+    });
+
+    document.getElementById('logoutBtn').addEventListener('click', () => {
+      sessionStorage.removeItem('nonpay_auth');
+      location.reload();
+    });
+
+    async function showApp() {
+      loginScreen.classList.add('hidden');
+      appScreen.classList.remove('hidden');
+      if (!map) initMap();
+      setTimeout(() => map.invalidateSize(), 100);
+      await loadPresetHospitals();
+    }
+
+    // ---------------- 2. 지도 및 병원 데이터 로드 ----------------
+    function initMap() {
+      map = L.map('map').setView(YONGIN_CENTER, 11);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap'
+      }).addTo(map);
+    }
+
+    function getPresetRank(name) {
+      const idx = PRESET_ORDER.findIndex((k) => name.includes(k));
+      return idx === -1 ? 999 : idx;
+    }
+
+    function shortHospName(name) {
+      if (name.includes('용인세브란스')) return '용인세브란스';
+      if (name.includes('아주대')) return '아주대병원';
+      if (name.includes('분당서울대')) return '분당서울대';
+      if (name.includes('성빈센트')) return '성빈센트';
+      if (name.includes('동탄성심')) return '동탄성심';
+      if (name.includes('분당차')) return '분당차병원';
+      return name.replace('의료법인', '').replace('학교법인', '').replace('대학교', '대').trim();
+    }
+
+    async function loadPresetHospitals() {
+      const status = document.getElementById('loadStatus');
+      status.textContent = '기본 6개 병원 목록 불러오는 중...';
+
+      const res = await fetch('/api/nearby?mode=preset');
+      const data = await res.json();
+      presetHospitals = (data.hospitals || []).sort((a, b) => getPresetRank(a.name) - getPresetRank(b.name));
+      activeHospitals = [...presetHospitals];
+
+      await ensureNonPaymentLoaded(activeHospitals);
+      status.textContent = `기본 ${presetHospitals.length}개 병원 비급여 데이터 준비 완료 — 코드나 항목명을 검색하세요.`;
+      renderMapPrices(null);
+    }
+
+    async function changeRadius(radius) {
+      currentRadius = radius;
+      document.querySelectorAll('.r-btn').forEach((b) => {
+        const active = Number(b.dataset.r) === radius;
+        b.className = active
+          ? 'r-btn px-2.5 py-1 rounded border bg-blue-600 text-white'
+          : 'r-btn px-2.5 py-1 rounded border bg-white hover:bg-blue-50';
+      });
+
+      if (radiusCircle) { map.removeLayer(radiusCircle); radiusCircle = null; }
+
+      if (radius === 0) {
+        activeHospitals = [...presetHospitals];
+      } else {
+        radiusCircle = L.circle(YONGIN_CENTER, {
+          radius,
+          color: '#2563eb',
+          fillColor: '#3b82f6',
+          fillOpacity: 0.05,
+          weight: 1.5,
+        }).addTo(map);
+        map.fitBounds(radiusCircle.getBounds(), { padding: [20, 20] });
+
+        document.getElementById('loadStatus').textContent = `반경 ${radius / 1000}km 내 주변 병원 불러오는 중...`;
+        const res = await fetch(`/api/nearby?mode=radius&radius=${radius}`);
+        const data = await res.json();
+
+        const merged = new Map();
+        presetHospitals.forEach((h) => merged.set(h.ykiho, h));
+        (data.hospitals || []).forEach((h) => {
+          if (!merged.has(h.ykiho)) merged.set(h.ykiho, h);
+        });
+
+        activeHospitals = Array.from(merged.values()).sort((a, b) => {
+          const ra = getPresetRank(a.name), rb = getPresetRank(b.name);
+          if (ra !== rb) return ra - rb;
+          return (a.distance ?? 999999) - (b.distance ?? 999999);
+        });
+
+        await ensureNonPaymentLoaded(activeHospitals);
+        document.getElementById('loadStatus').textContent = `총 ${activeHospitals.length}개 병원 비급여 데이터 로드 완료`;
+      }
+
+      if (selectedCodeObj) renderComparison(selectedCodeObj);
+      else renderMapPrices(null);
+    }
+
+    async function ensureNonPaymentLoaded(hospitals) {
+      const toFetch = hospitals.filter((h) => !nonPaymentCache.has(h.ykiho));
+      if (!toFetch.length) return;
+
+      const status = document.getElementById('loadStatus');
+      let done = 0;
+      status.textContent = `비급여 데이터 불러오는 중... (0/${toFetch.length})`;
+
+      await Promise.all(
+        toFetch.map(async (h) => {
+          try {
+            const res = await fetch(`/api/nonpayment?ykiho=${encodeURIComponent(h.ykiho)}`);
+            const data = await res.json();
+            nonPaymentCache.set(h.ykiho, data.items || []);
+          } catch {
+            nonPaymentCache.set(h.ykiho, []);
+          }
+          done++;
+          status.textContent = `비급여 데이터 불러오는 중... (${done}/${toFetch.length})`;
+        })
+      );
+    }
+
+    // ---------------- 3. 항목 코드 / 이름 검색 ----------------
+    function searchItems() {
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      if (!q) return alert('비급여 코드 또는 항목명을 입력해 주세요.');
+
+      const codeMap = new Map();
+      activeHospitals.forEach((h) => {
+        const items = nonPaymentCache.get(h.ykiho) || [];
+        items.forEach((it) => {
+          if (
+            it.code.toLowerCase().includes(q) ||
+            it.stdName.toLowerCase().includes(q) ||
+            it.hospName.toLowerCase().includes(q)
+          ) {
+            if (!codeMap.has(it.code)) {
+              codeMap.set(it.code, { code: it.code, stdName: it.stdName, hasBase: false, count: 0 });
+            }
+            const entry = codeMap.get(it.code);
+            entry.count++;
+            if (h.name.includes('용인세브란스')) entry.hasBase = true;
+          }
+        });
+      });
+
+      // 용인세브란스에 있는 코드를 우선 정렬
+      matchedCodes = Array.from(codeMap.values()).sort((a, b) => {
+        if (a.hasBase !== b.hasBase) return a.hasBase ? -1 : 1;
+        return b.count - a.count;
+      });
+
+      const wrap = document.getElementById('codeListWrap');
+      const chips = document.getElementById('codeChips');
+      const title = document.getElementById('codeListTitle');
+
+      if (!matchedCodes.length) {
+        wrap.classList.remove('hidden');
+        title.textContent = `'${q}'에 해당하는 비급여 항목이 없습니다.`;
+        chips.innerHTML = '';
         return;
       }
 
-      hospList.innerHTML = data.hospitals.map((h) => `
-        <button onclick="loadNonPayment('${h.ykiho}', '${h.name.replace(/'/g, "\\'")}')"
-          class="text-left p-3 border border-slate-200 rounded-lg hover:bg-blue-50 hover:border-blue-300 transition">
-          <div class="font-semibold text-slate-900">${h.name}
-            <span class="text-xs font-normal text-blue-600 ml-1">${h.type}</span>
-          </div>
-          <div class="text-xs text-slate-500 truncate mt-0.5">${h.addr}</div>
-        </button>
-      `).join('');
+      wrap.classList.remove('hidden');
+      title.textContent = `검색된 비급여 코드 ${matchedCodes.length}건 (클릭해서 비교 항목 변경):`;
+      renderCodeChips(matchedCodes[0].code);
+      renderComparison(matchedCodes[0]);
     }
 
-    // 비급여 내역 로드
-    async function loadNonPayment(ykiho, hospName) {
-      currentHospName = hospName;
-      resultSection.classList.remove('hidden');
-      selectedHospTitle.textContent = hospName;
-      resultCount.textContent = '비급여 데이터를 불러오는 중...';
-      itemTableBody.innerHTML = '';
-      filterInput.value = '';
-
-      const res = await fetch(`/api/nonpayment?ykiho=${encodeURIComponent(ykiho)}`);
-      const data = await res.json();
-
-      allItems = data.items || [];
-      filteredItems = allItems;
-      renderTable();
+    function renderCodeChips(activeCode) {
+      const chips = document.getElementById('codeChips');
+      chips.innerHTML = matchedCodes.slice(0, 40).map((c) => {
+        const active = c.code === activeCode;
+        return `
+          <button onclick="selectCode('${c.code}')"
+            class="px-2.5 py-1 rounded-full text-xs border transition ${
+              active
+                ? 'bg-blue-600 text-white border-blue-600 font-semibold'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-blue-50'
+            }">
+            <span class="font-mono">${c.code}</span> ${c.stdName}
+          </button>
+        `;
+      }).join('');
     }
 
-    // 테이블 렌더링
-    function renderTable() {
-      resultCount.textContent = `총 ${filteredItems.length.toLocaleString()}건 표시 (전체 ${allItems.length.toLocaleString()}건)`;
-      itemTableBody.innerHTML = filteredItems.map((i) => `
-        <tr class="hover:bg-slate-50">
-          <td class="px-4 py-2 font-mono text-xs text-slate-600">${i.code}</td>
-          <td class="px-4 py-2">${i.stdName}</td>
-          <td class="px-4 py-2 text-slate-600">${i.hospName}</td>
-          <td class="px-4 py-2 text-right font-semibold">${i.price.toLocaleString()}</td>
-          <td class="px-4 py-2 text-center text-xs text-slate-500">${i.startDate}</td>
-        </tr>
-      `).join('');
+    window.selectCode = (code) => {
+      const obj = matchedCodes.find((c) => c.code === code);
+      if (!obj) return;
+      renderCodeChips(code);
+      renderComparison(obj);
+    };
+
+    // ---------------- 4. 병원별 행(Row) 비교표 + 차액 계산 ----------------
+    function renderComparison(codeObj) {
+      selectedCodeObj = codeObj;
+      const badge = document.getElementById('selectedCodeBadge');
+      badge.textContent = codeObj.code;
+      badge.classList.remove('hidden');
+      document.getElementById('selectedItemTitle').textContent = codeObj.stdName;
+
+      // 병원별 해당 코드 집계
+      const rows = activeHospitals.map((h) => {
+        const items = (nonPaymentCache.get(h.ykiho) || []).filter((it) => it.code === codeObj.code && it.price > 0);
+        const prices = items.map((it) => it.price);
+        const min = prices.length ? Math.min(...prices) : null;
+        const max = prices.length ? Math.max(...prices) : null;
+        const avg = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : null;
+        const hospItemNames = [...new Set(items.map((it) => it.hospName).filter(Boolean))];
+        return { hospital: h, isBase: h.name.includes('용인세브란스'), min, max, avg, hospItemNames };
+      });
+
+      const baseRow = rows.find((r) => r.isBase);
+      const baseAvg = baseRow?.avg ?? null;
+
+      lastExcelRows = [];
+      const tbody = document.getElementById('compareTableBody');
+
+      tbody.innerHTML = rows.map((r) => {
+        const priceText = r.min === null
+          ? '미시행'
+          : r.min === r.max
+            ? `${r.min.toLocaleString()}원`
+            : `${r.min.toLocaleString()} ~ ${r.max.toLocaleString()}원`;
+
+        let diffHtml = '<span class="text-slate-400 text-xs">-</span>';
+        let diffExcel = '-';
+        let diffVal = null;
+
+        if (r.isBase) {
+          diffHtml = '<span class="inline-block px-2 py-0.5 bg-blue-900 text-white text-xs font-semibold rounded">기준 병원</span>';
+          diffExcel = '기준';
+        } else if (r.avg !== null && baseAvg !== null) {
+          diffVal = r.avg - baseAvg;
+          if (diffVal > 0) {
+            diffHtml = `<span class="inline-block px-2 py-0.5 bg-rose-50 text-rose-600 font-semibold text-xs rounded">+${diffVal.toLocaleString()}원 더 받음</span>`;
+            diffExcel = `+${diffVal.toLocaleString()}원 (더 받음)`;
+          } else if (diffVal < 0) {
+            diffHtml = `<span class="inline-block px-2 py-0.5 bg-blue-50 text-blue-600 font-semibold text-xs rounded">${diffVal.toLocaleString()}원 적게 받음</span>`;
+            diffExcel = `${diffVal.toLocaleString()}원 (적게 받음)`;
+          } else {
+            diffHtml = '<span class="inline-block px-2 py-0.5 bg-slate-100 text-slate-600 text-xs rounded">동일</span>';
+            diffExcel = '동일';
+          }
+        } else if (r.avg === null) {
+          diffHtml = '<span class="text-slate-400 text-xs">미시행/정보없음</span>';
+          diffExcel = '미시행';
+        }
+
+        const itemNameDisplay = r.hospItemNames.length === 0
+          ? '-'
+          : r.hospItemNames.length === 1
+            ? r.hospItemNames[0]
+            : `${r.hospItemNames[0]} <span class="text-xs text-slate-400">외 ${r.hospItemNames.length - 1}건</span>`;
+
+        lastExcelRows.push({
+          '비급여코드': codeObj.code,
+          '표준항목명': codeObj.stdName,
+          '병원명': r.hospital.name,
+          '종별': r.hospital.type,
+          '병원자체항목명': r.hospItemNames.join(' / ') || '-',
+          '금액': priceText,
+          '용인세브란스대비': diffExcel,
+        });
+
+        r.diffVal = diffVal;
+        r.priceText = priceText;
+
+        return `
+          <tr class="${r.isBase ? 'bg-blue-50/60 font-semibold' : 'hover:bg-slate-50'}">
+            <td class="px-4 py-3 whitespace-nowrap ${r.isBase ? 'text-blue-900 font-bold' : 'text-slate-900'}">
+              ${r.hospital.name}
+            </td>
+            <td class="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">${r.hospital.type}</td>
+            <td class="px-4 py-3 text-xs text-slate-600 max-w-xs truncate" title="${r.hospItemNames.join(', ')}">
+              ${itemNameDisplay}
+            </td>
+            <td class="px-4 py-3 text-right whitespace-nowrap font-bold ${r.min === null ? 'text-slate-300 font-normal' : 'text-slate-900'}">
+              ${priceText}
+            </td>
+            <td class="px-4 py-3 text-right whitespace-nowrap">${diffHtml}</td>
+          </tr>
+        `;
+      }).join('');
+
+      renderMapPrices(rows);
     }
 
-    // 실시간 키워드 필터
-    filterInput.addEventListener('input', (e) => {
-      const q = e.target.value.trim().toLowerCase();
-      filteredItems = allItems.filter((i) =>
-        i.stdName.toLowerCase().includes(q) ||
-        i.hospName.toLowerCase().includes(q) ||
-        i.code.toLowerCase().includes(q)
-      );
-      renderTable();
-    });
+    // ---------------- 5. 지도 위 금액 말풍선(가격 태그) 표기 ----------------
+    function formatCompactWon(val) {
+      if (Math.abs(val) >= 10000) {
+        const man = (val / 10000).toFixed(val % 10000 === 0 ? 0 : 1);
+        return `${val > 0 ? '+' : ''}${man}만`;
+      }
+      return `${val > 0 ? '+' : ''}${val.toLocaleString()}`;
+    }
 
-    // 엑셀 다운로드
-    excelBtn.addEventListener('click', () => {
-      const rows = filteredItems.map((i) => ({
-        '병원명': currentHospName,
-        '비급여코드': i.code,
-        '표준항목명': i.stdName,
-        '병원자체항목명': i.hospName,
-        '금액(원)': i.price,
-        '적용시작일': i.startDate,
+    function renderMapPrices(rows) {
+      mapMarkers.forEach((m) => map.removeLayer(m));
+      mapMarkers = [];
+
+      const list = rows || activeHospitals.map((h) => ({
+        hospital: h,
+        isBase: h.name.includes('용인세브란스'),
+        min: null, max: null, avg: null, diffVal: null, priceText: '', hospItemNames: [],
       }));
-      const ws = XLSX.utils.json_to_sheet(rows);
+
+      list.forEach((r) => {
+        const h = r.hospital;
+        if (!h.lat || !h.lng) return;
+
+        let pinClass = 'nodata';
+        let priceLine = rows ? '미시행' : h.type;
+        let diffLine = '';
+
+        if (r.isBase) {
+          pinClass = 'base';
+          priceLine = r.avg !== null ? `${r.avg.toLocaleString()}원` : (rows ? '미시행' : '기준 병원');
+          diffLine = rows ? '기준' : '';
+        } else if (r.avg !== null) {
+          priceLine = `${r.avg.toLocaleString()}원`;
+          if (r.diffVal > 0) {
+            pinClass = 'higher';
+            diffLine = `<span style="color:#e11d48">${formatCompactWon(r.diffVal)}</span>`;
+          } else if (r.diffVal < 0) {
+            pinClass = 'lower';
+            diffLine = `<span style="color:#2563eb">${formatCompactWon(r.diffVal)}</span>`;
+          } else {
+            pinClass = '';
+            diffLine = `<span style="color:#64748b">동일</span>`;
+          }
+        }
+
+        const html = `
+          <div class="price-pin ${pinClass}">
+            <div class="h-name">${shortHospName(h.name)}</div>
+            <div class="h-price">${priceLine}</div>
+            ${diffLine ? `<div class="h-diff">${diffLine}</div>` : ''}
+          </div>
+        `;
+
+        const icon = L.divIcon({ html, className: '', iconSize: [0, 0] });
+        const marker = L.marker([h.lat, h.lng], {
+          icon,
+          zIndexOffset: r.isBase ? 1000 : (r.avg !== null ? 500 : 100),
+        }).addTo(map);
+
+        marker.bindPopup(`
+          <div style="font-size:12px; min-width:170px;">
+            <b>${h.name}</b> <span style="color:#64748b;">(${h.type})</span><br/>
+            ${rows ? `<div style="margin-top:4px;"><b>금액:</b> ${r.priceText}</div>` : ''}
+            ${r.hospItemNames.length ? `<div style="margin-top:3px; color:#475569;">자체명: ${r.hospItemNames.slice(0, 3).join(', ')}</div>` : ''}
+          </div>
+        `);
+
+        mapMarkers.push(marker);
+      });
+    }
+
+    // 이벤트 연결
+    document.getElementById('searchBtn').addEventListener('click', searchItems);
+    document.getElementById('searchInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') searchItems();
+    });
+    document.querySelectorAll('.r-btn').forEach((btn) => {
+      btn.addEventListener('click', () => changeRadius(Number(btn.dataset.r)));
+    });
+    document.getElementById('excelBtn').addEventListener('click', () => {
+      if (!lastExcelRows.length) return alert('먼저 비급여 항목을 검색해 주세요.');
+      const ws = XLSX.utils.json_to_sheet(lastExcelRows);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, '비급여내역');
-      XLSX.writeFile(wb, `${currentHospName}_비급여조회.xlsx`);
+      XLSX.utils.book_append_sheet(wb, ws, '비급여비교');
+      XLSX.writeFile(wb, `용인세브란스_비급여비교_${selectedCodeObj.code}.xlsx`);
     });
 
-    searchBtn.addEventListener('click', searchHospitals);
-    hospInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchHospitals(); });
+    checkAuth();
   </script>
 </body>
 </html>
