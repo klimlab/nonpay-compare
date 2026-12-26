@@ -14,60 +14,66 @@ const PRESET_NAMES = [
   '분당차병원',
 ];
 
-async function fetchHospitals(params, debug = false) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function fetchHospitals(params, retries = 3) {
   const key = (process.env.DATA_GO_KR_KEY || '').trim();
   const url = new URL('https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList');
   url.searchParams.set('serviceKey', key);
   url.searchParams.set('_type', 'json');
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, String(v)));
 
-  const res = await fetch(url.toString());
-  const text = await res.text();
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url.toString());
+      const text = await res.text();
+      const data = JSON.parse(text);
 
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return { list: [], rawText: text.slice(0, 300) };
+      // 심평원 일시적 타임아웃(05) 응답 시 재시도
+      const errCode = data?.OpenAPI_ServiceResponse?.cmmMsgHeader?.returnReasonCode;
+      if (errCode) {
+        if (attempt < retries) {
+          await sleep(400 * attempt);
+          continue;
+        }
+        return [];
+      }
+
+      const raw = data?.response?.body?.items?.item;
+      const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+
+      return arr.map((h) => ({
+        name: h.yadmNm,
+        type: h.clCdNm,
+        clCd: String(h.clCd),
+        addr: h.addr,
+        ykiho: h.ykiho,
+        lat: Number(h.YPos || h.yPos || 0),
+        lng: Number(h.XPos || h.xPos || 0),
+        distance: h.distance ? Math.round(Number(h.distance)) : null,
+      }));
+    } catch {
+      if (attempt < retries) await sleep(400 * attempt);
+    }
   }
-
-  const raw = data?.response?.body?.items?.item;
-  const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
-
-  const list = arr.map((h) => ({
-    name: h.yadmNm,
-    type: h.clCdNm,
-    clCd: h.clCd,
-    addr: h.addr,
-    ykiho: h.ykiho,
-    lat: Number(h.YPos || h.yPos || 0),
-    lng: Number(h.XPos || h.xPos || 0),
-    distance: h.distance ? Math.round(Number(h.distance)) : null,
-  }));
-
-  return debug ? { list, rawResponse: data } : { list };
+  return [];
 }
 
 export default async function handler(req, res) {
-  const { mode = 'radius', radius = '15000', debug } = req.query;
-  const isDebug = debug === '1';
+  const { mode = 'radius', radius = '15000' } = req.query;
 
   try {
     if (mode === 'preset') {
-      const results = await Promise.all(
-        PRESET_NAMES.map((name) => fetchHospitals({ yadmNm: name, numOfRows: 5, pageNo: 1 }, isDebug))
-      );
-
-      const hospitals = results
-        .map((r) => r.list.find((h) => h.clCd === '01' || h.clCd === '11') || r.list[0])
-        .filter(Boolean);
-
-      if (isDebug) {
-        return res.status(200).json({
-          hasKey: Boolean(process.env.DATA_GO_KR_KEY),
-          keyLength: (process.env.DATA_GO_KR_KEY || '').trim().length,
-          sampleRaw: results[0],
-          hospitals,
+      // 동시 과부하 방지를 위해 2개씩 나누어 호출
+      const hospitals = [];
+      for (let i = 0; i < PRESET_NAMES.length; i += 2) {
+        const batch = PRESET_NAMES.slice(i, i + 2);
+        const results = await Promise.all(
+          batch.map((name) => fetchHospitals({ yadmNm: name, numOfRows: 5, pageNo: 1 }))
+        );
+        results.forEach((list) => {
+          const picked = list.find((h) => h.clCd === '01' || h.clCd === '11') || list[0];
+          if (picked) hospitals.push(picked);
         });
       }
 
@@ -80,7 +86,7 @@ export default async function handler(req, res) {
     ]);
 
     const map = new Map();
-    [...tertiary.list, ...general.list].forEach((h) => map.set(h.ykiho, h));
+    [...tertiary, ...general].forEach((h) => map.set(h.ykiho, h));
     const hospitals = Array.from(map.values()).sort(
       (a, b) => (a.distance ?? 999999) - (b.distance ?? 999999)
     );
