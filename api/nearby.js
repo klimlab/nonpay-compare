@@ -64,19 +64,16 @@ export default async function handler(req, res) {
 
   try {
     if (mode === 'preset') {
-      // 동시 과부하 방지를 위해 2개씩 나누어 호출
-      const hospitals = [];
-      for (let i = 0; i < PRESET_NAMES.length; i += 2) {
-        const batch = PRESET_NAMES.slice(i, i + 2);
-        const results = await Promise.all(
-          batch.map((name) => fetchHospitals({ yadmNm: name, numOfRows: 5, pageNo: 1 }))
-        );
-        results.forEach((list) => {
-          const picked = list.find((h) => h.clCd === '01' || h.clCd === '11') || list[0];
-          if (picked) hospitals.push(picked);
-        });
-      }
+      const results = await Promise.all(
+        PRESET_NAMES.map((name) => fetchHospitals({ yadmNm: name, numOfRows: 5, pageNo: 1 }, 2))
+      );
+      const hospitals = results
+        .map((list) => list.find((h) => h.clCd === '01' || h.clCd === '11') || list[0])
+        .filter(Boolean);
 
+      if (hospitals.length > 0) {
+        res.setHeader('Cache-Control', 's-maxage=86400, stale-while-revalidate=3600');
+      }
       return res.status(200).json({ center: CENTER, hospitals });
     }
 
