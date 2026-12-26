@@ -320,30 +320,40 @@
     }
 
     // ---------------- 3. 항목 코드 / 이름 검색 ----------------
+    // ---------------- 4. 항목 코드 / 이름 검색 ----------------
     function searchItems() {
       const q = document.getElementById('searchInput').value.trim().toLowerCase();
       if (!q) return alert('비급여 코드 또는 항목명을 입력해 주세요.');
 
+      const targetHospitals = typeof allHospitals !== 'undefined' && allHospitals.length
+        ? allHospitals
+        : activeHospitals;
+
       const codeMap = new Map();
-      activeHospitals.forEach((h) => {
+      targetHospitals.forEach((h) => {
         const items = nonPaymentCache.get(h.ykiho) || [];
         items.forEach((it) => {
-          if (
-            it.code.toLowerCase().includes(q) ||
-            it.stdName.toLowerCase().includes(q) ||
-            it.hospName.toLowerCase().includes(q)
-          ) {
-            if (!codeMap.has(it.code)) {
-              codeMap.set(it.code, { code: it.code, stdName: it.stdName, hasBase: false, count: 0 });
+          const codeStr = String(it.code ?? '').toLowerCase();
+          const stdStr = String(it.stdName ?? '').toLowerCase();
+          const hospStr = String(it.hospName ?? '').toLowerCase();
+
+          if (codeStr.includes(q) || stdStr.includes(q) || hospStr.includes(q)) {
+            const key = String(it.code ?? '-');
+            if (!codeMap.has(key)) {
+              codeMap.set(key, {
+                code: key,
+                stdName: String(it.stdName ?? '-'),
+                hasBase: false,
+                count: 0,
+              });
             }
-            const entry = codeMap.get(it.code);
+            const entry = codeMap.get(key);
             entry.count++;
             if (h.name.includes('용인세브란스')) entry.hasBase = true;
           }
         });
       });
 
-      // 용인세브란스에 있는 코드를 우선 정렬
       matchedCodes = Array.from(codeMap.values()).sort((a, b) => {
         if (a.hasBase !== b.hasBase) return a.hasBase ? -1 : 1;
         return b.count - a.count;
