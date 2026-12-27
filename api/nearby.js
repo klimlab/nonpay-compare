@@ -68,7 +68,7 @@ async function fetchBySido(clCd, retries = 3) {
           distance: calcDistance(CENTER.yPos, CENTER.xPos, lat, lng),
         };
       });
-      return { list, error: null };
+      return { list, error: list.length === 0 ? data : null };
     } catch (e) {
       lastError = e.message;
       if (attempt < retries) await sleep(400 * attempt);
