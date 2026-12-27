@@ -8,16 +8,27 @@ const CENTER = {
 const PRESET_KEYWORDS = ['용인세브란스', '아주대', '분당서울대', '성빈센트', '동탄성심', '분당차'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function fetchByRadius(clCd, radius = '20000', retries = 3) {
+// 두 좌표 간 직선거리(m) 계산 (Haversine 공식)
+function calcDistance(lat1, lng1, lat2, lng2) {
+  if (!lat2 || !lng2) return 999999;
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+async function fetchBySido(clCd, retries = 3) {
   const key = (process.env.DATA_GO_KR_KEY || '').trim();
   const url = new URL('https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList');
   url.searchParams.set('serviceKey', key);
   url.searchParams.set('_type', 'json');
-  url.searchParams.set('xPos', String(CENTER.xPos));
-  url.searchParams.set('yPos', String(CENTER.yPos));
-  url.searchParams.set('radius', String(radius));
+  url.searchParams.set('sidoCd', '310000'); // 경기도
   url.searchParams.set('clCd', clCd);
-  url.searchParams.set('numOfRows', '50');
+  url.searchParams.set('numOfRows', '100');
   url.searchParams.set('pageNo', '1');
 
   let lastError = null;
@@ -43,16 +54,20 @@ async function fetchByRadius(clCd, radius = '20000', retries = 3) {
 
       const raw = data?.response?.body?.items?.item;
       const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      const list = arr.map((h) => ({
-        name: h.yadmNm,
-        type: h.clCdNm,
-        clCd: String(h.clCd),
-        addr: h.addr,
-        ykiho: h.ykiho,
-        lat: Number(h.YPos || h.yPos || 0),
-        lng: Number(h.XPos || h.xPos || 0),
-        distance: h.distance ? Math.round(Number(h.distance)) : null,
-      }));
+      const list = arr.map((h) => {
+        const lat = Number(h.YPos || h.yPos || 0);
+        const lng = Number(h.XPos || h.xPos || 0);
+        return {
+          name: h.yadmNm,
+          type: h.clCdNm,
+          clCd: String(h.clCd),
+          addr: h.addr,
+          ykiho: h.ykiho,
+          lat,
+          lng,
+          distance: calcDistance(CENTER.yPos, CENTER.xPos, lat, lng),
+        };
+      });
       return { list, error: null };
     } catch (e) {
       lastError = e.message;
@@ -66,22 +81,23 @@ export default async function handler(req, res) {
   const { mode = 'radius', radius = '20000' } = req.query;
 
   try {
-    const targetRadius = mode === 'preset' ? '20000' : radius;
+    // 경기도 상급종합(01) + 종합병원(11) 딱 2번 호출
     const [tertiary, general] = await Promise.all([
-      fetchByRadius('01', targetRadius),
-      fetchByRadius('11', targetRadius),
+      fetchBySido('01'),
+      fetchBySido('11'),
     ]);
 
     const map = new Map();
     [...tertiary.list, ...general.list].forEach((h) => map.set(h.ykiho, h));
-    let hospitals = Array.from(map.values()).sort(
-      (a, b) => (a.distance ?? 999999) - (b.distance ?? 999999)
-    );
+    let hospitals = Array.from(map.values()).sort((a, b) => a.distance - b.distance);
 
     if (mode === 'preset') {
       hospitals = hospitals.filter((h) =>
         PRESET_KEYWORDS.some((kw) => h.name.includes(kw))
       );
+    } else {
+      const maxDist = Number(radius) || 20000;
+      hospitals = hospitals.filter((h) => h.distance <= maxDist);
     }
 
     if (hospitals.length > 0) {
@@ -89,7 +105,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ center: CENTER, hospitals });
     }
 
-    // 결과가 비어 있을 때만 원인 출력
     return res.status(200).json({
       center: CENTER,
       hospitals: [],
