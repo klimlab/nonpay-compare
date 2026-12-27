@@ -5,10 +5,17 @@ const CENTER = {
   yPos: 37.2710,
 };
 
-const PRESET_KEYWORDS = ['용인세브란스', '아주대', '분당서울대', '성빈센트', '동탄성심', '분당차'];
+const PRESET_NAMES = [
+  '용인세브란스병원',
+  '아주대학교병원',
+  '분당서울대학교병원',
+  '성빈센트병원',
+  '동탄성심병원',
+  '분당차병원',
+];
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 두 좌표 간 직선거리(m) 계산 (Haversine 공식)
 function calcDistance(lat1, lng1, lat2, lng2) {
   if (!lat2 || !lng2) return 999999;
   const R = 6371000;
@@ -21,40 +28,31 @@ function calcDistance(lat1, lng1, lat2, lng2) {
   return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
-async function fetchBySido(clCd, retries = 3) {
+async function fetchHospitals(params, retries = 3) {
   const key = (process.env.DATA_GO_KR_KEY || '').trim();
   const url = new URL('https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList');
   url.searchParams.set('serviceKey', key);
   url.searchParams.set('_type', 'json');
-  url.searchParams.set('sidoCd', '310000'); // 경기도
-  url.searchParams.set('clCd', clCd);
-  url.searchParams.set('numOfRows', '100');
-  url.searchParams.set('pageNo', '1');
-
-  let lastError = null;
+  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, String(v)));
 
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const res = await fetch(url.toString());
       const text = await res.text();
-
       if (text.trim().startsWith('<')) {
-        lastError = { status: res.status, rawXml: text.slice(0, 300) };
-        if (attempt < retries) { await sleep(400 * attempt); continue; }
-        return { list: [], error: lastError };
+        if (attempt < retries) { await sleep(350 * attempt); continue; }
+        return [];
       }
 
       const data = JSON.parse(text);
-      const errHeader = data?.OpenAPI_ServiceResponse?.cmmMsgHeader;
-      if (errHeader) {
-        lastError = errHeader;
-        if (attempt < retries) { await sleep(400 * attempt); continue; }
-        return { list: [], error: lastError };
+      if (data?.OpenAPI_ServiceResponse?.cmmMsgHeader) {
+        if (attempt < retries) { await sleep(350 * attempt); continue; }
+        return [];
       }
 
       const raw = data?.response?.body?.items?.item;
       const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      const list = arr.map((h) => {
+      return arr.map((h) => {
         const lat = Number(h.YPos || h.yPos || 0);
         const lng = Number(h.XPos || h.xPos || 0);
         return {
@@ -65,55 +63,51 @@ async function fetchBySido(clCd, retries = 3) {
           ykiho: h.ykiho,
           lat,
           lng,
-          distance: calcDistance(CENTER.yPos, CENTER.xPos, lat, lng),
+          distance: h.distance ? Math.round(Number(h.distance)) : calcDistance(CENTER.yPos, CENTER.xPos, lat, lng),
         };
       });
-      return { list, error: list.length === 0 ? data : null };
-    } catch (e) {
-      lastError = e.message;
-      if (attempt < retries) await sleep(400 * attempt);
+    } catch {
+      if (attempt < retries) await sleep(350 * attempt);
     }
   }
-  return { list: [], error: lastError };
+  return [];
 }
 
 export default async function handler(req, res) {
   const { mode = 'radius', radius = '20000' } = req.query;
 
   try {
-    // 경기도 상급종합(01) + 종합병원(11) 딱 2번 호출
-    const [tertiary, general] = await Promise.all([
-      fetchBySido('01'),
-      fetchBySido('11'),
-    ]);
-
-    const map = new Map();
-    [...tertiary.list, ...general.list].forEach((h) => map.set(h.ykiho, h));
-    let hospitals = Array.from(map.values()).sort((a, b) => a.distance - b.distance);
-
     if (mode === 'preset') {
-      hospitals = hospitals.filter((h) =>
-        PRESET_KEYWORDS.some((kw) => h.name.includes(kw))
+      const results = await Promise.all(
+        PRESET_NAMES.map((name) => fetchHospitals({ yadmNm: name, numOfRows: 5, pageNo: 1 }))
       );
-    } else {
-      const maxDist = Number(radius) || 20000;
-      hospitals = hospitals.filter((h) => h.distance <= maxDist);
-    }
 
-    if (hospitals.length > 0) {
-      res.setHeader('Cache-Control', 's-maxage=86400, stale-while-revalidate=3600');
+      const hospitals = results
+        .map((list) => list.find((h) => h.clCd === '01' || h.clCd === '11') || list[0])
+        .filter(Boolean);
+
+      if (hospitals.length > 0) {
+        res.setHeader('Cache-Control', 's-maxage=86400, stale-while-revalidate=3600');
+      }
       return res.status(200).json({ center: CENTER, hospitals });
     }
 
-    return res.status(200).json({
-      center: CENTER,
-      hospitals: [],
-      debugError: {
-        tertiaryError: tertiary.error,
-        generalError: general.error,
-        totalBeforeFilter: map.size,
-      },
+    // 주변 반경 조회: clCd 대신 zipCd=2010(종합병원 이상) 사용
+    const list = await fetchHospitals({
+      xPos: CENTER.xPos,
+      yPos: CENTER.yPos,
+      radius,
+      zipCd: '2010',
+      numOfRows: 50,
+      pageNo: 1,
     });
+
+    const hospitals = list.sort((a, b) => a.distance - b.distance);
+
+    if (hospitals.length > 0) {
+      res.setHeader('Cache-Control', 's-maxage=86400, stale-while-revalidate=3600');
+    }
+    return res.status(200).json({ center: CENTER, radius: Number(radius), hospitals });
   } catch (err) {
     return res.status(500).json({ error: '주변 병원 조회 실패', detail: err.message });
   }
